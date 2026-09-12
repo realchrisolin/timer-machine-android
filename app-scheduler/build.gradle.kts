@@ -8,7 +8,7 @@ android {
 }
 
 dependencies {
-    implementation(project(":app-base"))
+    implementation(projects.appBase)
 
     implementation(libs.materialPopupMenu)
     implementation(libs.toggleButtonGroup)

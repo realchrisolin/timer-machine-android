@@ -9,7 +9,7 @@ android {
 }
 
 dependencies {
-    api(project(":presentation"))
+    api(projects.presentation)
 
     testImplementation(libs.junit)
 

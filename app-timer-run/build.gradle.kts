@@ -8,9 +8,9 @@ android {
 }
 
 dependencies {
-    implementation(project(":data"))
-    implementation(project(":app-base"))
-    implementation(project(":component-tts"))
+    implementation(projects.data)
+    implementation(projects.appBase)
+    implementation(projects.componentTts)
 
     implementation(libs.androidx.media)
 

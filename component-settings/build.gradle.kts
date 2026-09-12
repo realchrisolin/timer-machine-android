@@ -7,6 +7,6 @@ android {
 }
 
 dependencies {
-    implementation(project(":app-base"))
-    implementation(project(":component-key"))
+    implementation(projects.appBase)
+    implementation(projects.componentKey)
 }

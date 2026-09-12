@@ -8,10 +8,10 @@ android {
 }
 
 dependencies {
-    implementation(project(":app-base"))
-    implementation(project(":component-key"))
-    implementation(project(":component-settings"))
-    implementation(project(":component-tts"))
+    implementation(projects.appBase)
+    implementation(projects.componentKey)
+    implementation(projects.componentSettings)
+    implementation(projects.componentTts)
 
     implementation(libs.androidx.preference)
 

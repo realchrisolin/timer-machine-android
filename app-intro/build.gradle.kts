@@ -8,11 +8,11 @@ android {
 }
 
 dependencies {
-    implementation(project(":app-base"))
-    implementation(project(":component-key"))
-    implementation(project(":app-timer-list"))
-    implementation(project(":app-timer-edit"))
-    implementation(project(":app-timer-one"))
+    implementation(projects.appBase)
+    implementation(projects.componentKey)
+    implementation(projects.appTimerList)
+    implementation(projects.appTimerEdit)
+    implementation(projects.appTimerOne)
 
     implementation(libs.flexbox)
     implementation(libs.konfetti)

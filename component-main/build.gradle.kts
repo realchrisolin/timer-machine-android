@@ -7,7 +7,7 @@ android {
 }
 
 dependencies {
-    implementation(project(":app-base"))
+    implementation(projects.appBase)
 
     implementation(libs.androidx.preference)
 

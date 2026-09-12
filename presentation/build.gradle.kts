@@ -8,7 +8,7 @@ android {
 }
 
 dependencies {
-    api(project(":domain"))
+    api(projects.domain)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.coroutines.test)

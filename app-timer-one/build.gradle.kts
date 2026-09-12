@@ -8,9 +8,9 @@ android {
 }
 
 dependencies {
-    implementation(project(":app-base"))
-    implementation(project(":component-key"))
-    implementation(project(":component-settings"))
+    implementation(projects.appBase)
+    implementation(projects.componentKey)
+    implementation(projects.componentSettings)
 
     implementation(libs.androidx.dynamicAnimation)
 

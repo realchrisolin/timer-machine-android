@@ -8,8 +8,8 @@ android {
 }
 
 dependencies {
-    implementation(project(":app-base"))
-    implementation(project(":component-key"))
+    implementation(projects.appBase)
+    implementation(projects.componentKey)
 
     implementation(libs.fastAdapter.core)
     implementation(libs.fastAdapter.binding)

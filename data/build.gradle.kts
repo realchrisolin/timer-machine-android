@@ -18,7 +18,7 @@ androidComponents.onVariants { variant ->
 }
 
 dependencies {
-    implementation(project(":domain"))
+    implementation(projects.domain)
 
     androidTestImplementation(libs.kotlin.coroutines.test)
     androidTestImplementation(libs.bundles.androidx.test)

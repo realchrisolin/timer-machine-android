@@ -9,8 +9,8 @@ android {
 }
 
 dependencies {
-    implementation(project(":app-base"))
-    implementation(project(":component-key"))
+    implementation(projects.appBase)
+    implementation(projects.componentKey)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.coroutines.test)
