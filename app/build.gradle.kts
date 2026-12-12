@@ -14,13 +14,11 @@ plugins {
     alias(libs.plugins.aboutLibraries)
 }
 
-val keystoreProperties = Properties()
-val keystorePropertiesFile: File = rootProject.file("local.properties")
-if (keystorePropertiesFile.exists()) {
-    keystorePropertiesFile.inputStream().use {
-        keystoreProperties.load(it)
-    }
-}
+val keystoreProperties = providers
+    .fileContents(layout.settingsDirectory.file("local.properties"))
+    .asText
+    .map { text -> Properties().apply { load(text.reader()) } }
+    .getOrElse(Properties())
 
 android {
     namespace = "io.github.deweyreed.timer"
@@ -47,7 +45,7 @@ android {
     signingConfigs {
         if (keystoreProperties["storeFile"] != null) {
             create(signingConfigName) {
-                storeFile = rootProject.file(keystoreProperties["storeFile"] as String)
+                storeFile = file(keystoreProperties["storeFile"] as String)
                 storePassword = keystoreProperties["storePassword"] as String
                 keyAlias = keystoreProperties["keyAlias"] as String
                 keyPassword = keystoreProperties["keyPassword"] as String

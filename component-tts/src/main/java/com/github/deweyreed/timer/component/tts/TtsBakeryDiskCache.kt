@@ -16,7 +16,6 @@ internal object TtsBakeryDiskCache {
             diskLruCache = DiskLruCache.open(
                 File(context.cacheDir, "tts-bakery"),
                 1,
-                1,
                 100 * 1024 * 1024
             )
         }
@@ -27,7 +26,7 @@ internal object TtsBakeryDiskCache {
         val key = getSpeechKey(text)
         var result: File? = null
         try {
-            result = getDiskLruCache(context).get(key)?.getFile(0)
+            result = getDiskLruCache(context).get(key)?.file
         } catch (e: IOException) {
             Timber.e(e)
         }
@@ -59,7 +58,7 @@ internal object TtsBakeryDiskCache {
             val editor = getDiskLruCache(context).edit(key)
                 ?: error("Null editor")
             try {
-                val cacheFile = editor.getFile(0)
+                val cacheFile = editor.file
                 file.copyTo(cacheFile)
                 editor.commit()
             } finally {
