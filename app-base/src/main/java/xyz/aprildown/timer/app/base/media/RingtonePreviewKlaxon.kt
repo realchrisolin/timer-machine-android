@@ -35,6 +35,7 @@ object RingtonePreviewKlaxon {
         loop: Boolean,
         audioFocusType: Int,
         streamType: Int,
+        onEnded: (() -> Unit)? = null,
     ) {
         stop(context)
         getAsyncRingtonePlayer(context).play(
@@ -42,6 +43,7 @@ object RingtonePreviewKlaxon {
             loop = loop,
             audioFocusType = audioFocusType,
             streamType = streamType,
+            onEnded = onEnded,
         )
     }
 

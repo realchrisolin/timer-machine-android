@@ -7,20 +7,16 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.text.format.DateUtils
 import androidx.core.content.getSystemService
 import androidx.core.net.toUri
 import androidx.core.os.postDelayed
-import com.github.deweyreed.timer.component.tts.TtsSpeaker.onDone
-import com.github.deweyreed.timer.component.tts.TtsSpeaker.onStart
-import com.github.deweyreed.timer.component.tts.TtsSpeaker.oneShot
-import com.github.deweyreed.timer.component.tts.TtsSpeaker.scheduleClean
 import com.github.deweyreed.tools.anko.longToast
 import com.github.deweyreed.tools.helper.HandlerHelper
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import xyz.aprildown.timer.app.base.R
 import xyz.aprildown.timer.app.base.data.PreferenceData
 import xyz.aprildown.timer.app.base.data.PreferenceData.isTtsBakeryOpen
@@ -34,7 +30,33 @@ import xyz.aprildown.timer.domain.utils.fireAndForget
 import xyz.aprildown.tools.helper.safeSharedPreference
 import java.io.File
 
+/**
+ * Speaks timer cues.
+ *
+ * A countdown digit waits behind audio that is already playing. A voice prompt
+ * stops the current clip and drops digits already queued, then digits that
+ * arrive while that prompt is resolved or spoken wait and play afterwards.
+ * Digits that would start after the prompt has handed the player to music are
+ * dropped instead.
+ *
+ * In-flight work captures [epoch]. It is ignored once a newer prompt, a stop,
+ * or an audio-focus loss has moved the epoch on.
+ */
 object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusChangeListener {
+
+    private class Cue(
+        val text: CharSequence,
+        val streamType: Int,
+        val enqueuedAt: Long,
+        val epoch: Int,
+        val queued: Boolean,
+    )
+
+    private class ResolvedSpeech(
+        val uri: Uri?,
+        val durationMs: Long,
+        val scheduleBake: Boolean,
+    )
 
     private var application: Application? = null
 
@@ -42,6 +64,12 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
 
     private var oneShot = false
     private var onDone: (() -> Unit)? = null
+
+    private val countdown = ArrayDeque<Cue>()
+    private var epoch = 0
+    private var playToken = 0
+    private var playing = false
+    private var playingQueued = false
 
     private var audioManager: AudioManager? = null
     private var audioManagerCleanHandler: Handler? = null
@@ -56,6 +84,9 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
             }
             return nch
         }
+
+    private var fallbackForToken = 0
+    private val playbackFallback = Runnable { onClipFinished(fallbackForToken) }
 
     private fun warmUp(context: Context) {
         var application = application
@@ -77,47 +108,81 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
         context: Context,
         text: CharSequence,
         oneShot: Boolean,
-        onDone: (() -> Unit)? = null
+        queue: Boolean = false,
+        onDone: (() -> Unit)? = null,
     ) {
         warmUp(context)
+        if (text.isBlank()) return
 
-        if (text.isNotBlank()) {
+        val streamType = checkNotNull(application).storedAudioTypeValue
+        if (!queue) {
+            epoch++
+            countdown.clear()
+            stopPlayback()
             this.oneShot = oneShot
             this.onDone = onDone
-
-            checkNotNull(textToSpeech).speak(text, checkNotNull(application).storedAudioTypeValue)
+        }
+        val cue = Cue(
+            text = text,
+            streamType = streamType,
+            enqueuedAt = SystemClock.elapsedRealtime(),
+            epoch = epoch,
+            queued = queue,
+        )
+        if (queue && playing) {
+            countdown.addLast(cue)
+        } else {
+            begin(cue)
         }
     }
 
     fun stopCurrentSpeaking() {
-        textToSpeech?.stop()
-
+        epoch++
+        countdown.clear()
+        stopPlayback()
         oneShot = false
         onDone = null
-
         abandonAudioFocus()
-
         scheduleClean()
     }
 
-    override fun onError(errorCode: Int) {
+    override fun onInitFailed(status: Int) {
+        failEngine(status)
+    }
+
+    override fun onError(errorCode: Int, utteranceId: String?) {
+        if (utteranceId == null || utteranceId != playToken.toString()) return
+        failEngine(errorCode)
+    }
+
+    private fun failEngine(errorCode: Int) {
+        epoch++
+        countdown.clear()
+        stopPlayback()
         application?.run {
             longToast(getString(R.string.tts_error_template, errorCode.toString()))
         }
-        onDone?.invoke()
-
         textToSpeech?.run {
-            stop()
+            shutdown()
             textToSpeech = null
         }
         oneShot = false
         onDone = null
         application = null
-
         abandonAudioFocus()
     }
 
-    override fun onStart() {
+    override fun onStart(utteranceId: String?) {
+        if (utteranceId != playToken.toString()) return
+        onPlaybackStarted()
+    }
+
+    override fun onDone(utteranceId: String?) {
+        val token = utteranceId?.toIntOrNull() ?: return
+        onClipFinished(token)
+    }
+
+    private fun onPlaybackStarted() {
         if (audioManager != null) return
         val context = application ?: return
         requestAudioFocus(
@@ -127,28 +192,182 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
         )
     }
 
-    /**
-     * When we use baked count, only [onStart] is called to request the audio focus.
-     * onDone isn't called, but it's okay because
-     * 1. It's not [oneShot]. 2. It has no [onDone] action. 3. We call [scheduleClean] eventually.
-     */
-    override fun onDone() {
+    private fun begin(cue: Cue) {
+        val app = application
+        if (app == null) {
+            playing = false
+            return
+        }
+        val token = ++playToken
+        playing = true
+        playingQueued = cue.queued
+        val capturedEpoch = cue.epoch
+        fireAndForget(Dispatchers.IO) {
+            val resolved = resolveSpeech(app, cue.text)
+            HandlerHelper.post {
+                if (capturedEpoch != epoch) return@post
+                if (!cue.queued) {
+                    // A countdown clip can grab the player while this lookup runs.
+                    stopPlayback()
+                    val fresh = ++playToken
+                    playing = true
+                    playingQueued = false
+                    startResolved(cue, resolved, fresh)
+                } else if (token == playToken) {
+                    startResolved(cue, resolved, token)
+                }
+            }
+        }
+    }
+
+    private fun resolveSpeech(app: Application, text: CharSequence): ResolvedSpeech {
+        return try {
+            val bakeryOpen = app.safeSharedPreference.isTtsBakeryOpen
+            val uri = getBakedCountUri(app, text)
+                ?: if (bakeryOpen) {
+                    TtsBakery.getSpeechFile(app, text.toString())?.toUri()
+                } else {
+                    null
+                }
+            val duration = if (uri == null) {
+                0L
+            } else {
+                SpeechDurationCache.durationOf(uri.toString()) {
+                    uri.getMediaDuration(app)
+                }
+            }
+            ResolvedSpeech(
+                uri = uri,
+                durationMs = duration,
+                scheduleBake = uri == null && bakeryOpen,
+            )
+        } catch (_: Exception) {
+            ResolvedSpeech(uri = null, durationMs = 0L, scheduleBake = false)
+        }
+    }
+
+    private fun startResolved(cue: Cue, resolved: ResolvedSpeech, token: Int) {
+        val uri = resolved.uri
+        if (uri != null) {
+            startBaked(uri, cue.streamType, resolved.durationMs, token)
+        } else {
+            startLive(cue.text, cue.streamType, token, resolved.scheduleBake)
+        }
+    }
+
+    private fun startBaked(uri: Uri, streamType: Int, durationMs: Long, token: Int) {
+        val app = application ?: return
+        // The player must not request focus. This speaker already holds it,
+        // and a second listener pauses the clip when another app ducks us.
+        RingtonePreviewKlaxon.start(
+            context = app,
+            uri = uri,
+            loop = false,
+            audioFocusType = 0,
+            streamType = streamType,
+            onEnded = { onClipFinished(token) },
+        )
+        onPlaybackStarted()
+        val timeout = if (durationMs > 0L) {
+            durationMs + PLAYBACK_SLACK_MS
+        } else {
+            UNKNOWN_PLAYBACK_TIMEOUT_MS
+        }
+        armFallback(token, timeout)
+    }
+
+    private fun startLive(
+        text: CharSequence,
+        streamType: Int,
+        token: Int,
+        scheduleBake: Boolean,
+    ) {
+        val engine = textToSpeech
+        if (engine == null) {
+            countdown.clear()
+            finishIdle()
+            return
+        }
+        engine.speak(text, streamType, token.toString())
+        if (scheduleBake) {
+            application?.let { TtsBakery.scheduleBaking(it, text.toString()) }
+        }
+        armFallback(token, LIVE_PLAYBACK_TIMEOUT_MS)
+    }
+
+    private fun onClipFinished(token: Int) {
+        if (token != playToken) return
+        val wasQueued = playingQueued
+        releaseOutput()
+        playing = false
+        val handoffToMusic = onDone != null
+        if (wasQueued || (!handoffToMusic && countdown.isNotEmpty())) {
+            playingQueued = true
+            playNextQueued()
+        } else {
+            countdown.clear()
+            finishIdle()
+        }
+    }
+
+    private fun playNextQueued() {
+        val now = SystemClock.elapsedRealtime()
+        val waiting = countdown.toList()
+        val index = firstCueToPlay(now = now, queued = waiting) { it.enqueuedAt }
+        if (index < 0) {
+            finishIdle()
+            return
+        }
+        repeat(index + 1) { countdown.removeFirst() }
+        begin(waiting[index])
+    }
+
+    private fun finishIdle() {
+        playToken++
+        playing = false
+        playingQueued = false
         if (oneShot) {
             oneShot = false
-
             abandonAudioFocus()
         }
-
-        onDone?.invoke()
+        val done = onDone
         onDone = null
-
+        done?.invoke()
         scheduleClean()
+    }
+
+    /**
+     * Stops the current clip and invalidates its completion. Does not move
+     * [epoch], so a voice lookup that already captured the current epoch can
+     * still start when it finishes.
+     */
+    private fun stopPlayback() {
+        playToken++
+        playing = false
+        playingQueued = false
+        releaseOutput()
+    }
+
+    private fun releaseOutput() {
+        cancelFallback()
+        textToSpeech?.stop()
+        application?.let { RingtonePreviewKlaxon.stop(it) }
+    }
+
+    private fun armFallback(token: Int, delayMs: Long) {
+        fallbackForToken = token
+        HandlerHelper.remove(playbackFallback)
+        HandlerHelper.postDelayed(delayMs, playbackFallback)
+    }
+
+    private fun cancelFallback() {
+        HandlerHelper.remove(playbackFallback)
     }
 
     private fun requestAudioFocus(
         context: Context,
         audioFocusType: Int,
-        streamType: Int
+        streamType: Int,
     ) {
         var am = audioManager
         if (am == null) {
@@ -184,9 +403,15 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
     override fun onAudioFocusChange(focusChange: Int) {
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                textToSpeech?.stop()
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                // Ducking is intentionally ignored. Stopping here dropped the
+                // rest of a countdown whenever music lowered our volume.
+                epoch++
+                countdown.clear()
+                stopPlayback()
+                oneShot = false
+                onDone = null
+                scheduleClean()
             }
         }
     }
@@ -201,18 +426,17 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
 
     fun clean() {
         cancelScheduledClean()
-
+        epoch++
+        countdown.clear()
+        stopPlayback()
         textToSpeech?.run {
-            stop()
             shutdown()
             textToSpeech = null
         }
         oneShot = false
         onDone = null
         application = null
-
         abandonAudioFocus()
-
         nullableCleanHandler = null
     }
 
@@ -228,35 +452,34 @@ private class WelcomingTextToSpeech(
 ) : TextToSpeech.OnInitListener {
 
     interface Listener {
-        fun onError(errorCode: Int)
-        fun onStart()
-        fun onDone()
+        fun onInitFailed(status: Int)
+        fun onError(errorCode: Int, utteranceId: String?)
+        fun onStart(utteranceId: String?)
+        fun onDone(utteranceId: String?)
     }
 
     private val textToSpeech = TextToSpeech(application, this).also { tts ->
         tts.setOnUtteranceProgressListener(
             object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
-                    HandlerHelper.runOnUiThread(listener::onStart)
+                    HandlerHelper.post { listener.onStart(utteranceId) }
                 }
 
                 override fun onDone(utteranceId: String?) {
-                    HandlerHelper.runOnUiThread(listener::onDone)
+                    HandlerHelper.post { listener.onDone(utteranceId) }
                 }
 
                 @Suppress("OVERRIDE_DEPRECATION")
                 override fun onError(utteranceId: String?) {
-                    onErrorCompat(TextToSpeech.ERROR)
+                    onErrorCompat(utteranceId, TextToSpeech.ERROR)
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
-                    onErrorCompat(errorCode)
+                    onErrorCompat(utteranceId, errorCode)
                 }
 
-                private fun onErrorCompat(errorCode: Int) {
-                    HandlerHelper.runOnUiThread {
-                        listener.onError(errorCode)
-                    }
+                private fun onErrorCompat(utteranceId: String?, errorCode: Int) {
+                    HandlerHelper.post { listener.onError(errorCode, utteranceId) }
                 }
             }
         )
@@ -264,90 +487,56 @@ private class WelcomingTextToSpeech(
 
     private var initialized = false
     private var pendingText: CharSequence? = null
+    private var pendingStreamType = AudioManager.STREAM_MUSIC
+    private var pendingUtteranceId: String? = null
 
     override fun onInit(status: Int) {
         if (status != TextToSpeech.SUCCESS) {
             // onInit may be called in the constructor of TextToSpeech
             HandlerHelper.post {
                 stop()
-                listener.onError(status)
+                listener.onInitFailed(status)
             }
             return
         }
         initialized = true
 
-        val currentPendingText = pendingText
-        if (currentPendingText != null) {
-            speak(currentPendingText)
+        val text = pendingText
+        val utteranceId = pendingUtteranceId
+        if (text != null && utteranceId != null) {
+            speak(text, pendingStreamType, utteranceId)
         }
     }
 
-    fun speak(text: CharSequence, streamType: Int = AudioManager.STREAM_MUSIC) {
+    fun speak(text: CharSequence, streamType: Int, utteranceId: String) {
         if (text.isBlank()) return
-
-        fireAndForget(Dispatchers.Main.immediate) {
-            val isTtsBakeryOpen = application.safeSharedPreference.isTtsBakeryOpen
-
-            val speechUri = withContext(Dispatchers.IO) {
-                getBakedCountUri(context = application, content = text)
-                    ?: if (isTtsBakeryOpen) {
-                        TtsBakery.getSpeechFile(application, text.toString())?.toUri()
-                    } else {
-                        null
-                    }
-            }
-            if (speechUri != null) {
-                if (initialized) {
-                    if (textToSpeech.isSpeaking) {
-                        textToSpeech.stop()
-                    }
-                }
-
-                RingtonePreviewKlaxon.start(
-                    context = application,
-                    uri = speechUri,
-                    loop = false,
-                    audioFocusType = 0, // AudioManager.AUDIOFOCUS_NONE
-                    streamType = streamType
-                )
-
-                listener.onStart()
-
-                HandlerHelper.postDelayed(
-                    speechUri.getMediaDuration(application) + 100L,
-                    listener::onDone
-                )
-
-                return@fireAndForget
-            }
-
-            if (!initialized) {
-                pendingText = text
-                return@fireAndForget
-            }
-
-            textToSpeech.speak(
-                text,
-                TextToSpeech.QUEUE_FLUSH,
-                Bundle().apply {
-                    putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, streamType)
-                },
-                text.hashCode().toString()
-            )
-            if (isTtsBakeryOpen) {
-                TtsBakery.scheduleBaking(application, text.toString())
-            }
+        if (!initialized) {
+            pendingText = text
+            pendingStreamType = streamType
+            pendingUtteranceId = utteranceId
+            return
         }
+        pendingText = null
+        pendingUtteranceId = null
+        textToSpeech.speak(
+            text,
+            TextToSpeech.QUEUE_FLUSH,
+            Bundle().apply {
+                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, streamType)
+            },
+            utteranceId,
+        )
     }
 
     fun stop() {
+        pendingText = null
+        pendingUtteranceId = null
         textToSpeech.stop()
-        HandlerHelper.remove(listener::onDone)
     }
 
     fun shutdown() {
+        stop()
         textToSpeech.shutdown()
-        HandlerHelper.remove(listener::onDone)
     }
 }
 
@@ -362,3 +551,7 @@ private fun getBakedCountUri(context: Context, content: CharSequence): Uri? {
 
     return file.toUri()
 }
+
+private const val PLAYBACK_SLACK_MS = 1_500L
+private const val UNKNOWN_PLAYBACK_TIMEOUT_MS = 15_000L
+private const val LIVE_PLAYBACK_TIMEOUT_MS = 60_000L

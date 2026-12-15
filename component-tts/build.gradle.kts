@@ -11,6 +11,8 @@ android {
 dependencies {
     implementation(projects.appBase)
 
+    testImplementation(libs.junit)
+
     implementation(libs.androidx.work)
 
     implementation(libs.hilt.work)

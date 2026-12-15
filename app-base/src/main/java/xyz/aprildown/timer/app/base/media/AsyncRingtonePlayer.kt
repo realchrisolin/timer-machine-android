@@ -45,6 +45,7 @@ internal class AsyncRingtonePlayer(private val mContext: Context) {
 
     /** Handler running on the ringtone thread.  */
     private val mHandler: Handler by lazy { getNewHandler() }
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val mPlaybackDelegate = ExoPlayerPlaybackDelegate()
 
@@ -52,7 +53,8 @@ internal class AsyncRingtonePlayer(private val mContext: Context) {
         ringtoneUri: Uri,
         loop: Boolean,
         audioFocusType: Int,
-        streamType: Int
+        streamType: Int,
+        onEnded: (() -> Unit)? = null,
     ) {
         postMessage(
             messageCode = EVENT_PLAY,
@@ -60,11 +62,21 @@ internal class AsyncRingtonePlayer(private val mContext: Context) {
             loop = loop,
             audioFocusType = audioFocusType,
             streamType = streamType,
+            onEnded = onEnded,
         )
     }
 
     fun stop() {
-        postMessage(EVENT_STOP, null, false, 0, 0)
+        postMessage(EVENT_STOP, null, false, 0, 0, null)
+    }
+
+    /**
+     * Playback reached the end or failed. Posted back onto the ringtone thread so the
+     * player is not released from inside its own listener. [generation] drops the event
+     * when a newer play or stop has already taken the player.
+     */
+    fun enqueueNaturalEnd(generation: Int) {
+        mHandler.obtainMessage(EVENT_ENDED, generation, 0).sendToTarget()
     }
 
     /**
@@ -79,9 +91,11 @@ internal class AsyncRingtonePlayer(private val mContext: Context) {
         loop: Boolean,
         audioFocusType: Int,
         streamType: Int,
+        onEnded: (() -> Unit)?,
     ) {
         synchronized(this) {
             val message = mHandler.obtainMessage(messageCode)
+            message.obj = onEnded?.let { PlaybackEnded(it) }
             if (ringtoneUri != null) {
                 message.data = Bundle().apply {
                     putParcelable(RINGTONE_URI_KEY, ringtoneUri)
@@ -113,6 +127,8 @@ internal class AsyncRingtonePlayer(private val mContext: Context) {
 
         private var mAudioFocusType: Int = 0
         private var mStreamType: Int = 0
+        private var onEnded: (() -> Unit)? = null
+        private var playbackGeneration = 0
 
         private var becomeNoisyReceiver: BecomeNoisyReceiver? = null
 
@@ -124,9 +140,19 @@ internal class AsyncRingtonePlayer(private val mContext: Context) {
             ringtoneUri: Uri?,
             loop: Boolean,
             audioFocusType: Int,
-            streamType: Int
+            streamType: Int,
+            onEnded: (() -> Unit)?,
         ) {
             checkAsyncRingtonePlayerThread()
+            playbackGeneration++
+            val generation = playbackGeneration
+            this.onEnded = onEnded
+            // A second play() used to replace the player without releasing the first one.
+            mExoPlayer?.let { existing ->
+                existing.stop()
+                existing.release()
+                mExoPlayer = null
+            }
             mLoop = loop
             mAudioFocusType = audioFocusType
             mStreamType = streamType
@@ -147,7 +173,7 @@ internal class AsyncRingtonePlayer(private val mContext: Context) {
                 object : Player.Listener {
                     override fun onPlayerError(error: PlaybackException) {
                         super.onPlayerError(error)
-                        this@AsyncRingtonePlayer.stop()
+                        this@AsyncRingtonePlayer.enqueueNaturalEnd(generation)
                     }
                 }
             )
@@ -158,7 +184,7 @@ internal class AsyncRingtonePlayer(private val mContext: Context) {
                 // installation time. M+, this permission can be revoked by the user any time.
                 mExoPlayer?.setMediaItem(MediaItem.fromUri(alarmNoise))
 
-                startPlayback(inTelephoneCall)
+                startPlayback(inTelephoneCall, generation)
             } catch (_: Throwable) {
                 // The alarmNoise may be on the sd card which could be busy right now.
                 // Use the fallback ringtone.
@@ -166,9 +192,9 @@ internal class AsyncRingtonePlayer(private val mContext: Context) {
                     // Must reset the media player to clear the error state.
                     mExoPlayer?.stop()
                     mExoPlayer?.setMediaItem(MediaItem.fromUri(getFallbackRingtoneUri(context)))
-                    startPlayback(inTelephoneCall)
+                    startPlayback(inTelephoneCall, generation)
                 } catch (_: Throwable) {
-                    // At this point we just don't play anything.
+                    this@AsyncRingtonePlayer.enqueueNaturalEnd(generation)
                 }
             }
         }
@@ -182,7 +208,7 @@ internal class AsyncRingtonePlayer(private val mContext: Context) {
          * required to advance the crescendo effect
          */
         @Throws(IOException::class)
-        private fun startPlayback(inTelephoneCall: Boolean) {
+        private fun startPlayback(inTelephoneCall: Boolean, generation: Int) {
             // Indicate the ringtone should be played via the alarm stream.
             var contentType = C.AUDIO_CONTENT_TYPE_UNKNOWN
             var usage = C.USAGE_MEDIA
@@ -218,7 +244,7 @@ internal class AsyncRingtonePlayer(private val mContext: Context) {
                         object : Player.Listener {
                             override fun onPlaybackStateChanged(playbackState: Int) {
                                 if (playbackState == Player.STATE_ENDED) {
-                                    this@AsyncRingtonePlayer.stop()
+                                    this@AsyncRingtonePlayer.enqueueNaturalEnd(generation)
                                 }
                             }
                         }
@@ -271,11 +297,20 @@ internal class AsyncRingtonePlayer(private val mContext: Context) {
             }
         }
 
-        /**
-         * Stops the playback of the ringtone. Executes on the ringtone-thread.
-         */
+        fun isCurrentGeneration(generation: Int): Boolean = generation == playbackGeneration
+
+        /** Takes the end callback so a later [stop] does not also deliver it. */
+        fun takeEndedCallback(): (() -> Unit)? {
+            checkAsyncRingtonePlayerThread()
+            val callback = onEnded
+            onEnded = null
+            return callback
+        }
+
         fun stop() {
             checkAsyncRingtonePlayerThread()
+            playbackGeneration++
+            onEnded = null
 
             // Stop audio playing
             if (mExoPlayer != null) {
@@ -310,6 +345,7 @@ internal class AsyncRingtonePlayer(private val mContext: Context) {
                 when (msg.what) {
                     EVENT_PLAY -> {
                         val data = msg.data
+                        val onEnded = (msg.obj as? PlaybackEnded)?.callback
                         mPlaybackDelegate.play(
                             context = mContext,
                             ringtoneUri = BundleCompat.getParcelable(
@@ -319,11 +355,20 @@ internal class AsyncRingtonePlayer(private val mContext: Context) {
                             ),
                             loop = data.getBoolean(LOOP),
                             audioFocusType = data.getInt(AUDIO_FOCUS_TYPE),
-                            streamType = data.getInt(STREAM_TYPE)
+                            streamType = data.getInt(STREAM_TYPE),
+                            onEnded = onEnded,
                         )
                     }
                     EVENT_STOP -> {
                         mPlaybackDelegate.stop()
+                    }
+                    EVENT_ENDED -> {
+                        if (!mPlaybackDelegate.isCurrentGeneration(msg.arg1)) return
+                        val callback = mPlaybackDelegate.takeEndedCallback()
+                        mPlaybackDelegate.stop()
+                        if (callback != null) {
+                            mainHandler.post(callback)
+                        }
                     }
                 }
             }
@@ -343,6 +388,9 @@ private const val IN_CALL_VOLUME = 0.125f
 // Message codes used with the ringtone thread.
 private const val EVENT_PLAY = 1
 private const val EVENT_STOP = 2
+private const val EVENT_ENDED = 3
+
+private class PlaybackEnded(val callback: () -> Unit)
 
 private const val RINGTONE_URI_KEY = "RINGTONE_URI_KEY"
 private const val LOOP = "LOOP"

@@ -404,6 +404,7 @@ class MachineService :
             context = this,
             text = content ?: getString(contentRes),
             oneShot = !sayMore,
+            queue = sayMore,
             onDone = afterDone,
         )
     }
