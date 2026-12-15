@@ -631,4 +631,8 @@ class MachinePresenter @Inject constructor(
     override fun countRead(content: String) {
         view?.beginReading(content = content, sayMore = true)
     }
+
+    override fun preloadReading() {
+        view?.preloadReading()
+    }
 }

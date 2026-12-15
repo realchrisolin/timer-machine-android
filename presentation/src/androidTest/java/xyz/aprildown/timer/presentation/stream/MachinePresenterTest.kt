@@ -201,6 +201,8 @@ class MachinePresenterTest {
             reading = false
         }
 
+        override fun preloadReading() = Unit
+
         override fun enableTone(tone: Int, count: Int, respectOtherSound: Boolean) {
             beeping = true
         }

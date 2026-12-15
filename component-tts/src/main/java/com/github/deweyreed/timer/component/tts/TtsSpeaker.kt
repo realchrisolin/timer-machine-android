@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
@@ -41,6 +42,9 @@ import java.io.File
  *
  * In-flight work captures [epoch]. It is ignored once a newer prompt, a stop,
  * or an audio-focus loss has moved the epoch on.
+ *
+ * The speech engine is created and used on a background thread. Building it
+ * from a timer tick blocks the clock.
  */
 object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusChangeListener {
 
@@ -60,7 +64,21 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
 
     private var application: Application? = null
 
+    @Volatile
     private var textToSpeech: WelcomingTextToSpeech? = null
+
+    private var nullableSpeechHandler: Handler? = null
+    private val speechHandler: Handler
+        get() {
+            var handler = nullableSpeechHandler
+            if (handler == null) {
+                val thread = HandlerThread("timer-tts")
+                thread.start()
+                handler = Handler(thread.looper)
+                nullableSpeechHandler = handler
+            }
+            return handler
+        }
 
     private var oneShot = false
     private var onDone: (() -> Unit)? = null
@@ -88,19 +106,48 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
     private var fallbackForToken = 0
     private val playbackFallback = Runnable { onClipFinished(fallbackForToken) }
 
-    private fun warmUp(context: Context) {
-        var application = application
+    /**
+     * Creates the engine without speaking. Safe to call from the timer thread.
+     */
+    fun preload(context: Context) {
+        rememberApplication(context)
+        val app = application ?: return
+        speechHandler.post { ensureEngine(app) }
+    }
+
+    private fun rememberApplication(context: Context) {
         if (application == null) {
             application = context.applicationContext as Application
-            this.application = application
         }
-
         cancelScheduledClean()
+    }
 
-        var tts = textToSpeech
-        if (tts == null) {
-            tts = WelcomingTextToSpeech(application = application, listener = this)
-            textToSpeech = tts
+    private fun ensureEngine(app: Application): WelcomingTextToSpeech {
+        check(Looper.myLooper() === nullableSpeechHandler?.looper) {
+            "TextToSpeech must be used on the timer-tts thread"
+        }
+        var engine = textToSpeech
+        if (engine == null) {
+            engine = WelcomingTextToSpeech(application = app, listener = this)
+            textToSpeech = engine
+        }
+        return engine
+    }
+
+    private fun stopEngine() {
+        nullableSpeechHandler?.post { textToSpeech?.stop() }
+    }
+
+    private fun shutdownEngine() {
+        val handler = nullableSpeechHandler
+        if (handler == null) {
+            textToSpeech = null
+            return
+        }
+        handler.post {
+            val engine = textToSpeech
+            textToSpeech = null
+            engine?.shutdown()
         }
     }
 
@@ -111,7 +158,7 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
         queue: Boolean = false,
         onDone: (() -> Unit)? = null,
     ) {
-        warmUp(context)
+        rememberApplication(context)
         if (text.isBlank()) return
 
         val streamType = checkNotNull(application).storedAudioTypeValue
@@ -162,10 +209,7 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
         application?.run {
             longToast(getString(R.string.tts_error_template, errorCode.toString()))
         }
-        textToSpeech?.run {
-            shutdown()
-            textToSpeech = null
-        }
+        shutdownEngine()
         oneShot = false
         onDone = null
         application = null
@@ -282,17 +326,19 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
         token: Int,
         scheduleBake: Boolean,
     ) {
-        val engine = textToSpeech
-        if (engine == null) {
+        val app = application
+        if (app == null) {
             countdown.clear()
             finishIdle()
             return
         }
-        engine.speak(text, streamType, token.toString())
-        if (scheduleBake) {
-            application?.let { TtsBakery.scheduleBaking(it, text.toString()) }
-        }
         armFallback(token, LIVE_PLAYBACK_TIMEOUT_MS)
+        speechHandler.post {
+            ensureEngine(app).speak(text, streamType, token.toString())
+            if (scheduleBake) {
+                TtsBakery.scheduleBaking(app, text.toString())
+            }
+        }
     }
 
     private fun onClipFinished(token: Int) {
@@ -350,7 +396,7 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
 
     private fun releaseOutput() {
         cancelFallback()
-        textToSpeech?.stop()
+        stopEngine()
         application?.let { RingtonePreviewKlaxon.stop(it) }
     }
 
@@ -429,10 +475,7 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
         epoch++
         countdown.clear()
         stopPlayback()
-        textToSpeech?.run {
-            shutdown()
-            textToSpeech = null
-        }
+        shutdownEngine()
         oneShot = false
         onDone = null
         application = null

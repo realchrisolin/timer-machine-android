@@ -69,6 +69,8 @@ interface MachineContract {
             afterDone: (() -> Unit)? = null
         )
 
+        fun preloadReading()
+
         fun formatDuration(duration: Long): CharSequence
         fun formatTime(time: Long): CharSequence
 

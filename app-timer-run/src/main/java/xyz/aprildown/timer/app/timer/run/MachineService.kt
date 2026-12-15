@@ -449,6 +449,10 @@ class MachineService :
         TtsSpeaker.stopCurrentSpeaking()
     }
 
+    override fun preloadReading() {
+        TtsSpeaker.preload(this)
+    }
+
     override fun enableTone(tone: Int, count: Int, respectOtherSound: Boolean) {
         fun load() {
             Beeper.load(

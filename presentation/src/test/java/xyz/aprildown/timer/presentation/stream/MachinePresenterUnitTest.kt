@@ -934,6 +934,10 @@ class MachinePresenterUnitTest {
             throw IllegalAccessException("Nope")
         }
 
+        override fun preloadReading() {
+            throw IllegalAccessException("Nope")
+        }
+
         override fun enableTone(tone: Int, count: Int, respectOtherSound: Boolean) {
             throw IllegalAccessException("Nope")
         }

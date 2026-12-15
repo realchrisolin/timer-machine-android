@@ -32,6 +32,7 @@ internal class TimerMachine(
         fun beep(cueSecond: Long)
         fun notifyHalf(halfOption: Int)
         fun countRead(content: String)
+        fun preloadReading()
     }
 
     private val timerId = timer.id
@@ -132,7 +133,7 @@ internal class TimerMachine(
         } else {
             CountDownTimerTask(master = this@TimerMachine, countDownTime = length).apply {
                 if (useTtsNextStep) {
-                    addTickListener(WarmUpTtsListener(warmUp = { listener.countRead("") }))
+                    addTickListener(WarmUpTtsListener(warmUp = { listener.preloadReading() }))
                 }
             }
         }.apply {
@@ -165,6 +166,11 @@ internal class TimerMachine(
                                     }
                                 } else {
                                     { listener.countRead(it) }
+                                },
+                                preload = if (action.beep) {
+                                    {}
+                                } else {
+                                    { listener.preloadReading() }
                                 },
                             )
                         )
@@ -213,6 +219,7 @@ internal class TimerMachine(
         total: Long = 0L,
         countUp: Boolean = false,
         private val count: (String) -> Unit,
+        private val preload: () -> Unit = {},
     ) : TickListener {
 
         private val planner = CountCuePlanner(
@@ -223,7 +230,7 @@ internal class TimerMachine(
 
         override fun onNewTime(newTime: Long) {
             val cue = planner.onNewTime(newTime)
-            if (cue.preload) count("")
+            if (cue.preload) preload()
             cue.spoken.forEach(count)
         }
     }
