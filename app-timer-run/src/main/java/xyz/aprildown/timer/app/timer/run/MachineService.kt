@@ -96,6 +96,23 @@ class MachineService :
 
     private var toForegroundHandler: Handler = Handler(Looper.getMainLooper())
     private var foregroundNotifHandler: Handler? = null
+    private val timerNotifHandler = Handler(Looper.getMainLooper())
+    private val pendingNotifTimes = mutableMapOf<Int, Long>()
+    private var timerNotifFlushPosted = false
+    private val flushTimerNotifs = Runnable {
+        timerNotifFlushPosted = false
+        val pending = pendingNotifTimes.toMap()
+        pendingNotifTimes.clear()
+        pending.forEach { (timerId, time) ->
+            try {
+                updaterMap[timerId]?.update(time)?.build()?.let {
+                    notificationManager.notify(timerId, it)
+                }
+            } catch (e: Exception) {
+                appTracker.trackError(e)
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -158,6 +175,9 @@ class MachineService :
      */
     override fun finish() {
         toForegroundHandler.removeCallbacksAndMessages(null)
+        timerNotifHandler.removeCallbacksAndMessages(null)
+        timerNotifFlushPosted = false
+        pendingNotifTimes.clear()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         notificationManager.cancelAll()
         updaterMap.clear()
@@ -314,14 +334,14 @@ class MachineService :
     }
 
     override fun updated(timerId: Int, time: Long) {
-        // https://stackoverflow.com/a/43385751/5507158
-        try {
-            updaterMap[timerId]?.update(time)?.build()?.let {
-                notificationManager.notify(timerId, it)
-            }
-        } catch (e: Exception) {
-            appTracker.trackError(e)
-        }
+        // Binder work stays off the timer callback. A second that is already
+        // waiting in this flush is not posted again.
+        val previous = pendingNotifTimes[timerId]
+        if (previous != null && previous / 1000L == time / 1000L) return
+        pendingNotifTimes[timerId] = time
+        if (timerNotifFlushPosted) return
+        timerNotifFlushPosted = true
+        timerNotifHandler.postDelayed(flushTimerNotifs, 48L)
     }
 
     override fun finished(timerId: Int) = Unit
