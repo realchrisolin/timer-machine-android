@@ -166,7 +166,6 @@ coil = "io.coil-kt.coil3:coil-compose:3.6.3"
 coil-gif = "io.coil-kt.coil3:coil-gif:3.6.3"
 zoomable = "me.saket.telephoto:zoomable:0.19.0"
 twoWayNestedScrollView = "com.github.ultimate-deej:twowaynestedscrollview:0.1.2"
-accurateCountDownTimer = "com.github.cardinalby:accurate-count-down-timer:1.0"
 aboutLibraries = { module = "com.mikepenz:aboutlibraries-compose-m3", version.ref = "aboutLibraries" }
 
 [bundles]

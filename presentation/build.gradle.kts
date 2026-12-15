@@ -23,6 +23,4 @@ dependencies {
     api(libs.androidx.lifecycle.runtime)
     api(libs.androidx.lifecycle.liveData)
     api(libs.androidx.lifecycle.viewModel)
-
-    implementation(libs.accurateCountDownTimer)
 }

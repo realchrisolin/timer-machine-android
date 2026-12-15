@@ -1,71 +1,49 @@
 package xyz.aprildown.timer.presentation.stream.task
 
-import com.github.cardinalby.accuratecountdowntimer.AccurateCountDownTimer
-import com.github.deweyreed.tools.helper.HandlerHelper
 import xyz.aprildown.timer.presentation.stream.StreamState
 
 internal class CountDownTimerTask(master: TaskMaster, countDownTime: Long) : Task(master) {
-    private var timer = MyTimer(countDownTime)
-    private var millisLeft = countDownTime
+    private val clock = SecondClock { shown ->
+        displayed = shown
+        master.onTick(this, currentTime)
+        tick()
+    }
+    private var exactRemaining = countDownTime
+    private var displayed = displayedRemainingMillis(countDownTime)
 
-    override val currentTime: Long get() = millisLeft
+    override val currentTime: Long get() = displayed
 
     override fun start() {
         super.start()
-        timer.start()
+        clock.start(exactRemaining, onFinish = ::finish)
     }
 
     override fun pause() {
+        exactRemaining = clock.pause()
+        displayed = displayedRemainingMillis(exactRemaining)
         super.pause()
-        timer.cancel()
-        timer = MyTimer(millisLeft)
     }
 
     override fun forceStop() {
+        clock.cancel()
         super.forceStop()
-        timer.cancel()
     }
 
     override fun adjust(amount: Long, add: Boolean) {
-        val newTime = if (add) millisLeft + amount else amount
-        timer.cancel()
-        timer = MyTimer(newTime)
+        val base = if (taskState.isRunning) clock.remaining() else exactRemaining
+        exactRemaining = (if (add) base + amount else amount).coerceAtLeast(0L)
+        displayed = displayedRemainingMillis(exactRemaining)
         if (taskState.isRunning) {
-            timer.start()
+            clock.start(exactRemaining, onFinish = ::finish)
         }
-    }
-
-    private fun onFinish() {
-        taskState = StreamState.RESET
-        master.onTaskDone(this)
-    }
-
-    private fun onTick(millisUntilFinished: Long) {
-        millisLeft = millisUntilFinished
         master.onTick(this, currentTime)
         tick()
     }
 
-    private inner class MyTimer(
-        countDownTime: Long,
-    ) : AccurateCountDownTimer(countDownTime, 1_000L) {
-
-        init {
-            HandlerHelper.runOnUiThread {
-                this@CountDownTimerTask.onTick(countDownTime)
-            }
-        }
-
-        override fun onFinish() {
-            HandlerHelper.runOnUiThread {
-                this@CountDownTimerTask.onFinish()
-            }
-        }
-
-        override fun onTick(millisUntilFinished: Long) {
-            HandlerHelper.runOnUiThread {
-                this@CountDownTimerTask.onTick(millisUntilFinished.round())
-            }
-        }
+    private fun finish() {
+        exactRemaining = 0L
+        displayed = 0L
+        taskState = StreamState.RESET
+        master.onTaskDone(this)
     }
 }

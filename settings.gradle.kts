@@ -30,7 +30,6 @@ dependencyResolutionManagement {
                 includeModule("com.github.zawadz88", "MaterialPopupMenu")
                 includeModule("com.github.Carbs0126", "NumberPickerView")
                 includeModule("com.github.ultimate-deej", "twowaynestedscrollview")
-                includeModule("com.github.cardinalby", "accurate-count-down-timer")
             }
         }
     }
