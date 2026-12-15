@@ -39,7 +39,8 @@ object Beeper : AudioManager.OnAudioFocusChangeListener {
 
     fun play(
         context: Context,
-        newTone: Int = 0
+        newTone: Int = 0,
+        cueSecond: Long? = null,
     ) {
         if (!isLoaded) return
 
@@ -59,7 +60,8 @@ object Beeper : AudioManager.OnAudioFocusChangeListener {
         }
 
         if (settings.count > 0) {
-            if (generator.play(if (newTone == 0) settings.sound else newTone)) {
+            val tone = if (newTone == 0) settings.sound else newTone
+            if (generator.play(tone, cueSecond)) {
                 --settings.count
             }
         } else {
@@ -122,7 +124,7 @@ object Beeper : AudioManager.OnAudioFocusChangeListener {
         /**
          * @return If the toneGenerator played
          */
-        abstract fun play(tone: Int): Boolean
+        abstract fun play(tone: Int, cueSecond: Long?): Boolean
 
         fun destroy() {
             toneGenerator.run {
@@ -133,7 +135,7 @@ object Beeper : AudioManager.OnAudioFocusChangeListener {
     }
 
     private class NormalToneGenerator(streamType: Int) : CustomToneGenerator(streamType) {
-        override fun play(tone: Int): Boolean {
+        override fun play(tone: Int, cueSecond: Long?): Boolean {
             playTone(tone)
             return true
         }
@@ -141,8 +143,16 @@ object Beeper : AudioManager.OnAudioFocusChangeListener {
 
     private class DebounceToneGenerator(streamType: Int) : CustomToneGenerator(streamType) {
         private var lastToneTime = 0L
+        private var lastCueSecond: Long? = null
 
-        override fun play(tone: Int): Boolean {
+        override fun play(tone: Int, cueSecond: Long?): Boolean {
+            if (cueSecond != null) {
+                if (cueSecond == lastCueSecond) return false
+                lastCueSecond = cueSecond
+                lastToneTime = SystemClock.elapsedRealtime()
+                playTone(tone)
+                return true
+            }
             val now = SystemClock.elapsedRealtime()
             val elapsed = now - lastToneTime
             if (elapsed >= 750L) {

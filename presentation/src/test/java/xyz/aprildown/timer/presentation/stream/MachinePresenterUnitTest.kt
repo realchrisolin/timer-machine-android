@@ -938,7 +938,7 @@ class MachinePresenterUnitTest {
             throw IllegalAccessException("Nope")
         }
 
-        override fun playTone() {
+        override fun playTone(cueSecond: Long) {
             throw IllegalAccessException("Nope")
         }
 

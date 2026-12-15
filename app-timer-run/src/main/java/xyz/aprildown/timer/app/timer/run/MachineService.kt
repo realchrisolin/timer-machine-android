@@ -453,9 +453,9 @@ class MachineService :
         }
     }
 
-    override fun playTone() {
+    override fun playTone(cueSecond: Long) {
         if (Beeper.isLoaded) {
-            Beeper.play(this)
+            Beeper.play(this, cueSecond = cueSecond)
         }
     }
 

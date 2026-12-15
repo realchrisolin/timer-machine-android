@@ -205,7 +205,7 @@ class MachinePresenterTest {
             beeping = true
         }
 
-        override fun playTone() = Unit
+        override fun playTone(cueSecond: Long) = Unit
 
         override fun disableTone() {
             beeping = false

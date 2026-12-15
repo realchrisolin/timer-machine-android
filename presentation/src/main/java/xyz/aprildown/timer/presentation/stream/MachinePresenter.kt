@@ -611,8 +611,8 @@ class MachinePresenter @Inject constructor(
         }
     }
 
-    override fun beep() {
-        view?.playTone()
+    override fun beep(cueSecond: Long) {
+        view?.playTone(cueSecond)
     }
 
     override fun notifyHalf(halfOption: Int) {

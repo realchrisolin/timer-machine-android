@@ -29,7 +29,7 @@ internal class TimerMachine(
         fun finished(timerId: Int)
         fun end(timerId: Int, forced: Boolean)
 
-        fun beep()
+        fun beep(cueSecond: Long)
         fun notifyHalf(halfOption: Int)
         fun countRead(content: String)
     }
@@ -158,9 +158,9 @@ internal class TimerMachine(
                                 total = length,
                                 countUp = countUp,
                                 count = if (action.beep) {
-                                    {
-                                        if (it.isNotBlank()) {
-                                            listener.beep()
+                                    { spoken ->
+                                        if (spoken.isNotBlank()) {
+                                            listener.beep(spoken.toLong())
                                         }
                                     }
                                 } else {
@@ -175,9 +175,14 @@ internal class TimerMachine(
         }
     }
 
-    private class BeepTickListener(private val beep: () -> Unit) : TickListener {
+    private class BeepTickListener(private val beep: (Long) -> Unit) : TickListener {
+        private var lastSecond: Long? = null
+
         override fun onNewTime(newTime: Long) {
-            beep()
+            val second = newTime / 1000L
+            if (second == lastSecond) return
+            lastSecond = second
+            beep(second)
         }
     }
 
@@ -204,29 +209,22 @@ internal class TimerMachine(
     }
 
     private class CountTickListener(
-        private var times: Int,
-        private val total: Long = 0L,
-        private val countUp: Boolean = false,
+        times: Int,
+        total: Long = 0L,
+        countUp: Boolean = false,
         private val count: (String) -> Unit,
     ) : TickListener {
 
-        private val warmUpTime = times + 1
-        private var isWarmedUp = false
+        private val planner = CountCuePlanner(
+            count = times,
+            countUp = countUp,
+            totalMillis = total,
+        )
 
         override fun onNewTime(newTime: Long) {
-            val remainingSeconds = if (countUp) {
-                (total - newTime) / 1000
-            } else {
-                newTime / 1000
-            }
-            if (!isWarmedUp && remainingSeconds <= warmUpTime) {
-                isWarmedUp = true
-                count("")
-            }
-            if (remainingSeconds <= times && times > 0) {
-                times--
-                count((newTime / 1000).toString())
-            }
+            val cue = planner.onNewTime(newTime)
+            if (cue.preload) count("")
+            cue.spoken.forEach(count)
         }
     }
 

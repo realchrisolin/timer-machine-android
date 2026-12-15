@@ -75,7 +75,7 @@ interface MachineContract {
         fun stopReading()
 
         fun enableTone(tone: Int, count: Int, respectOtherSound: Boolean)
-        fun playTone()
+        fun playTone(cueSecond: Long)
         fun disableTone()
 
         fun showBehaviourNotification(timer: TimerEntity, index: TimerIndex, duration: Int)
