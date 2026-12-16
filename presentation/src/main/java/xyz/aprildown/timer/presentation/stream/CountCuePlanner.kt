@@ -1,11 +1,12 @@
 package xyz.aprildown.timer.presentation.stream
 
 /**
- * Which countdown words to speak for one timer sample.
+ * Which countdown word to speak for one timer sample.
  *
- * [onNewTime] may jump ahead by more than one second. Every second inside the
- * count window that the jump crossed is returned, in order, and a repeated
- * sample of the same second returns nothing.
+ * The word is the second the clock is showing. A sample that jumps ahead does
+ * not replay the seconds it skipped: those words would play in a burst and
+ * would no longer match the clock. A repeated sample of the same second
+ * returns nothing.
  */
 internal class CountCuePlanner(
     private val count: Int,
@@ -32,23 +33,12 @@ internal class CountCuePlanner(
     }
 
     private fun spokenSeconds(previous: Long?, gate: Long): List<String> {
-        if (count <= 0) return emptyList()
-        val from = when {
-            previous == null -> if (gate <= count) count.toLong() else return emptyList()
-            gate > count && previous > count -> return emptyList()
-            else -> minOf(previous - 1, count.toLong())
+        if (count <= 0 || gate < 1L || gate > count.toLong() || previous == gate) {
+            return emptyList()
         }
-        val spoken = mutableListOf<String>()
-        var second = from
-        val end = gate.coerceAtLeast(1L)
-        while (second >= end && second >= 1L) {
-            if (second <= count) {
-                val value = if (countUp) totalMillis / 1000L - second else second
-                if (value >= 0L) spoken += value.toString()
-            }
-            second--
-        }
-        return spoken
+        val value = if (countUp) totalMillis / 1000L - gate else gate
+        if (value < 0L) return emptyList()
+        return listOf(value.toString())
     }
 }
 

@@ -20,16 +20,16 @@ class CountCuePlannerTest {
     }
 
     @Test
-    fun aSkippedSampleSpeaksEveryCrossedSecond() {
+    fun aSkippedSampleSpeaksTheSecondNowShowing() {
         val planner = CountCuePlanner(count = 5, countUp = false, totalMillis = 10_000L)
         planner.onNewTime(6_000L)
-        assertEquals(listOf("5", "4", "3"), planner.onNewTime(3_000L).spoken)
+        assertEquals(listOf("3"), planner.onNewTime(3_000L).spoken)
     }
 
     @Test
-    fun theFirstSampleInsideTheWindowCatchesUp() {
+    fun theFirstSampleSpeaksOnlyTheCurrentSecond() {
         val planner = CountCuePlanner(count = 3, countUp = false, totalMillis = 10_000L)
-        assertEquals(listOf("3", "2", "1"), planner.onNewTime(1_000L).spoken)
+        assertEquals(listOf("1"), planner.onNewTime(1_000L).spoken)
     }
 
     @Test
@@ -53,7 +53,7 @@ class CountCuePlannerTest {
     fun countUpSpeaksElapsedSecondsInsideTheWindow() {
         val planner = CountCuePlanner(count = 3, countUp = true, totalMillis = 10_000L)
         assertEquals(emptyList<String>(), planner.onNewTime(6_000L).spoken)
-        assertEquals(listOf("7", "8"), planner.onNewTime(8_000L).spoken)
+        assertEquals(listOf("8"), planner.onNewTime(8_000L).spoken)
         assertEquals(listOf("9"), planner.onNewTime(9_000L).spoken)
     }
 }

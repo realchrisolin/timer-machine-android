@@ -59,6 +59,15 @@ internal class TimerMachine(
         currentTask?.adjust(60_000L, add = false)
     }
 
+    /** The step currently on the machine, used to ignore a stale voice callback. */
+    fun voiceGate(): Task? = currentTask
+
+    fun releaseVoiceGate(gate: Task?) {
+        val task = currentTask ?: return
+        if (task !== gate) return
+        task.releaseDeferredClock()
+    }
+
     // endregion Custom Actions
 
     override fun onManagerBegin() {
@@ -128,10 +137,17 @@ internal class TimerMachine(
     private fun StepEntity.Step.toTask(useTtsNextStep: Boolean = false): Task {
         val behaviour = behaviour
         val countUp = behaviour.find { it.type == BehaviourType.HALT } != null
+        // The step name plays before the clock, so a count action covers the
+        // whole length instead of the time left after the name.
+        val deferClock = behaviour.any { it.type == BehaviourType.VOICE }
         return if (countUp) {
-            StopwatchTask(master = this@TimerMachine)
+            StopwatchTask(master = this@TimerMachine, deferClock = deferClock)
         } else {
-            CountDownTimerTask(master = this@TimerMachine, countDownTime = length).apply {
+            CountDownTimerTask(
+                master = this@TimerMachine,
+                countDownTime = length,
+                deferClock = deferClock,
+            ).apply {
                 if (useTtsNextStep) {
                     addTickListener(WarmUpTtsListener(warmUp = { listener.preloadReading() }))
                 }

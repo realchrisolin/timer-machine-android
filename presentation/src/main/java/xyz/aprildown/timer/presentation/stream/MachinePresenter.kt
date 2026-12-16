@@ -261,7 +261,7 @@ class MachinePresenter @Inject constructor(
 
     private fun startBehaviours(id: Int, index: TimerIndex) {
         stopBehaviours()
-        timers[id]?.let { (timer, _) ->
+        timers[id]?.let { (timer, machine) ->
             timer.getStep(index)?.let { currentStep ->
                 val stepBehaviours = currentStep.behaviour
                 stepBehaviours.forEach { behavior ->
@@ -315,36 +315,42 @@ class MachinePresenter @Inject constructor(
                         else -> Unit
                     }
                 }
-                // Handle voice and music order here
+                // Voice finishes before the step clock runs. Music waits for both.
                 stepBehaviours.find { it.type == BehaviourType.VOICE }.let { voiceMaybe ->
                     fun BehaviourEntity.playMusic() {
                         val action = toMusicAction()
                         view?.playMusic(action.uri.toUri(), action.loop)
                     }
                     if (voiceMaybe != null) {
-                        stepBehaviours.find { it.type == BehaviourType.MUSIC }.let { musicMaybe ->
-                            view?.beginReading(
-                                content = voiceMaybe.toVoiceAction()
-                                    .generateVoiceContent(
-                                        timer = timer,
-                                        currentStep = currentStep,
-                                        index = index,
-                                        timeFormatter = object : TimeFormatter {
-                                            override fun formatDuration(duration: Long): CharSequence {
-                                                return view?.formatDuration(duration) ?: ""
-                                            }
+                        val musicMaybe = stepBehaviours.find { it.type == BehaviourType.MUSIC }
+                        val gate = machine.voiceGate()
+                        val content = voiceMaybe.toVoiceAction()
+                            .generateVoiceContent(
+                                timer = timer,
+                                currentStep = currentStep,
+                                index = index,
+                                timeFormatter = object : TimeFormatter {
+                                    override fun formatDuration(duration: Long): CharSequence {
+                                        return view?.formatDuration(duration) ?: ""
+                                    }
 
-                                            override fun formatTime(time: Long): CharSequence {
-                                                return view?.formatTime(time) ?: ""
-                                            }
-                                        }
-                                    ),
-                                sayMore = false,
-                                afterDone = if (musicMaybe != null) {
-                                    { musicMaybe.playMusic() }
-                                } else {
-                                    null
+                                    override fun formatTime(time: Long): CharSequence {
+                                        return view?.formatTime(time) ?: ""
+                                    }
                                 }
+                            )
+                        val afterVoice = {
+                            timers[id]?.machine?.releaseVoiceGate(gate)
+                            if (musicMaybe != null) musicMaybe.playMusic()
+                        }
+                        val reader = view
+                        if (content.isBlank() || reader == null) {
+                            afterVoice()
+                        } else {
+                            reader.beginReading(
+                                content = content,
+                                sayMore = false,
+                                afterDone = afterVoice,
                             )
                         }
                     } else {

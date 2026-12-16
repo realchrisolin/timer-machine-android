@@ -39,4 +39,10 @@ internal abstract class Task(protected val master: TaskMaster) {
      * @param add True to add amount to the current time. False to set current time to amount
      */
     abstract fun adjust(amount: Long, add: Boolean)
+
+    /**
+     * Starts a clock that was waiting for a voice prompt. No-op once the clock
+     * is running, or when this step has no prompt to wait for.
+     */
+    open fun releaseDeferredClock() = Unit
 }
