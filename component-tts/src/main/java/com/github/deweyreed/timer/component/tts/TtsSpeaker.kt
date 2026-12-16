@@ -45,6 +45,11 @@ import java.io.File
  *
  * The speech engine is created and used on a background thread. Building it
  * from a timer tick blocks the clock.
+ *
+ * Focus is taken before the first sample. A route that has gone idle gets
+ * silence on that same stream first, and the silence stays up until speech
+ * replaces it. Starting the words while the route is still opening plays them
+ * into a closed device, so the listener hears the middle of the step name.
  */
 object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusChangeListener {
 
@@ -85,9 +90,13 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
 
     private val countdown = ArrayDeque<Cue>()
     private var epoch = 0
+
+    @Volatile
     private var playToken = 0
     private var playing = false
     private var playingQueued = false
+    private var lastAudibleAtMs = 0L
+    private val outputLeadIn = SpeechOutputLeadIn()
 
     private var audioManager: AudioManager? = null
     private var audioManagerCleanHandler: Handler? = null
@@ -211,13 +220,18 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
         }
         shutdownEngine()
         oneShot = false
-        onDone = null
         application = null
         abandonAudioFocus()
+        // The step clock is waiting on this callback. Dropping it here leaves
+        // the countdown frozen after a failed prompt.
+        handoffDone()
     }
 
     override fun onStart(utteranceId: String?) {
         if (utteranceId != playToken.toString()) return
+        markOutputAudible()
+        // Speech is now feeding the route. Drop the silence underneath it.
+        speechHandler.post { outputLeadIn.stop() }
         onPlaybackStarted()
     }
 
@@ -227,12 +241,32 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
     }
 
     private fun onPlaybackStarted() {
+        holdAudioFocus()
+    }
+
+    private fun holdAudioFocus() {
+        // A cue that just finished posts the release half a second later.
+        // The next step name often starts inside that window. Dropping focus
+        // then hands the route back to whatever else was playing.
+        audioManagerCleanHandler?.removeCallbacksAndMessages(null)
         if (audioManager != null) return
         val context = application ?: return
         requestAudioFocus(
             context = context,
             audioFocusType = context.storedAudioFocusType,
             streamType = context.storedAudioTypeValue,
+        )
+    }
+
+    private fun markOutputAudible() {
+        lastAudibleAtMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun outputIsColdNow(): Boolean {
+        return outputIsCold(
+            nowMs = SystemClock.elapsedRealtime(),
+            lastAudibleAtMs = lastAudibleAtMs,
+            warmForMs = OUTPUT_WARM_MS,
         )
     }
 
@@ -301,23 +335,49 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
 
     private fun startBaked(uri: Uri, streamType: Int, durationMs: Long, token: Int) {
         val app = application ?: return
-        // The player must not request focus. This speaker already holds it,
-        // and a second listener pauses the clip when another app ducks us.
-        RingtonePreviewKlaxon.start(
-            context = app,
-            uri = uri,
-            loop = false,
-            audioFocusType = 0,
-            streamType = streamType,
-            onEnded = { onClipFinished(token) },
-        )
-        onPlaybackStarted()
-        val timeout = if (durationMs > 0L) {
-            durationMs + PLAYBACK_SLACK_MS
-        } else {
-            UNKNOWN_PLAYBACK_TIMEOUT_MS
+        holdAudioFocus()
+        val cold = outputIsColdNow()
+        speechHandler.post {
+            if (token != playToken) return@post
+            if (cold) {
+                outputLeadIn.open(streamType)
+                outputLeadIn.awaitAudible(OUTPUT_LEAD_IN_MS, OUTPUT_LEAD_IN_TIMEOUT_MS)
+            }
+            if (token != playToken) {
+                outputLeadIn.stop()
+                return@post
+            }
+            val leadInGeneration = outputLeadIn.currentGeneration()
+            HandlerHelper.post {
+                if (token != playToken) {
+                    speechHandler.post { outputLeadIn.stop() }
+                    return@post
+                }
+                // The player must not request focus. This speaker already holds it,
+                // and a second listener pauses the clip when another app ducks us.
+                RingtonePreviewKlaxon.start(
+                    context = app,
+                    uri = uri,
+                    loop = false,
+                    audioFocusType = 0,
+                    streamType = streamType,
+                    onEnded = { onClipFinished(token) },
+                )
+                onPlaybackStarted()
+                val timeout = if (durationMs > 0L) {
+                    durationMs + PLAYBACK_SLACK_MS
+                } else {
+                    UNKNOWN_PLAYBACK_TIMEOUT_MS
+                }
+                armFallback(token, timeout)
+                markOutputAudible()
+                if (cold) {
+                    speechHandler.postDelayed(OUTPUT_HANDOFF_MS) {
+                        outputLeadIn.stopIfCurrent(leadInGeneration)
+                    }
+                }
+            }
         }
-        armFallback(token, timeout)
     }
 
     private fun startLive(
@@ -332,8 +392,20 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
             finishIdle()
             return
         }
+        holdAudioFocus()
         armFallback(token, LIVE_PLAYBACK_TIMEOUT_MS)
+        val cold = outputIsColdNow()
         speechHandler.post {
+            if (token != playToken) return@post
+            ensureEngine(app)
+            if (cold) {
+                outputLeadIn.open(streamType)
+                outputLeadIn.awaitAudible(OUTPUT_LEAD_IN_MS, OUTPUT_LEAD_IN_TIMEOUT_MS)
+            }
+            if (token != playToken) {
+                outputLeadIn.stop()
+                return@post
+            }
             ensureEngine(app).speak(text, streamType, token.toString())
             if (scheduleBake) {
                 TtsBakery.scheduleBaking(app, text.toString())
@@ -343,6 +415,7 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
 
     private fun onClipFinished(token: Int) {
         if (token != playToken) return
+        markOutputAudible()
         val wasQueued = playingQueued
         releaseOutput()
         playing = false
@@ -376,9 +449,7 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
             oneShot = false
             abandonAudioFocus()
         }
-        val done = onDone
-        onDone = null
-        done?.invoke()
+        handoffDone()
         scheduleClean()
     }
 
@@ -396,6 +467,7 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
 
     private fun releaseOutput() {
         cancelFallback()
+        nullableSpeechHandler?.post { outputLeadIn.stop() }
         stopEngine()
         application?.let { RingtonePreviewKlaxon.stop(it) }
     }
@@ -456,10 +528,23 @@ object TtsSpeaker : WelcomingTextToSpeech.Listener, AudioManager.OnAudioFocusCha
                 countdown.clear()
                 stopPlayback()
                 oneShot = false
-                onDone = null
+                val done = takeFinishedCallback()
                 scheduleClean()
+                // Speak the rest of the step after focus is gone, instead of
+                // leaving a voice-gated clock waiting on a prompt that stopped.
+                done?.invoke()
             }
         }
+    }
+
+    private fun takeFinishedCallback(): (() -> Unit)? {
+        val done = onDone
+        onDone = null
+        return done
+    }
+
+    private fun handoffDone() {
+        takeFinishedCallback()?.invoke()
     }
 
     private fun scheduleClean() {
@@ -561,6 +646,7 @@ private class WelcomingTextToSpeech(
         }
         pendingText = null
         pendingUtteranceId = null
+        textToSpeech.setAudioAttributes(audioAttributesFor(streamType))
         textToSpeech.speak(
             text,
             TextToSpeech.QUEUE_FLUSH,
@@ -598,3 +684,15 @@ private fun getBakedCountUri(context: Context, content: CharSequence): Uri? {
 private const val PLAYBACK_SLACK_MS = 1_500L
 private const val UNKNOWN_PLAYBACK_TIMEOUT_MS = 15_000L
 private const val LIVE_PLAYBACK_TIMEOUT_MS = 60_000L
+
+/** Silence played into a route that has gone idle, before the words start. */
+private const val OUTPUT_LEAD_IN_MS = 600L
+
+/** Give up waiting for the route to report progress and speak anyway. */
+private const val OUTPUT_LEAD_IN_TIMEOUT_MS = 1_200L
+
+/** How long a route stays open after the last audible sample. */
+private const val OUTPUT_WARM_MS = 2_500L
+
+/** Keep baked-clip silence up until that player is actually writing audio. */
+private const val OUTPUT_HANDOFF_MS = 400L

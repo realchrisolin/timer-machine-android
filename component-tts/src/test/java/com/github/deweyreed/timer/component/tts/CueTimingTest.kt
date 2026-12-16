@@ -1,6 +1,8 @@
 package com.github.deweyreed.timer.component.tts
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CueTimingTest {
@@ -21,6 +23,21 @@ class CueTimingTest {
             0,
             firstCueToPlay(now = 1_700L, queued = queuedAt) { it },
         )
+    }
+
+    @Test
+    fun aRouteThatHasNotPlayedIsCold() {
+        assertTrue(outputIsCold(nowMs = 5_000L, lastAudibleAtMs = 0L, warmForMs = 2_500L))
+    }
+
+    @Test
+    fun aRouteStaysWarmThroughTheFollowingSecond() {
+        assertFalse(outputIsCold(nowMs = 3_500L, lastAudibleAtMs = 1_000L, warmForMs = 2_500L))
+    }
+
+    @Test
+    fun aRouteGoesColdOnceTheWarmWindowHasPassed() {
+        assertTrue(outputIsCold(nowMs = 3_501L, lastAudibleAtMs = 1_000L, warmForMs = 2_500L))
     }
 
     @Test
